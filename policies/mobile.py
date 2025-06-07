@@ -52,7 +52,7 @@ class MOBILEPolicy(BasePolicy):
             self._alpha = self._log_alpha.detach().exp()
         else:
             self._alpha = alpha
-
+        #惩罚折扣因子
         self._penalty_coef = penalty_coef
         self._num_samples = num_samples
         self._deteterministic_backup = deterministic_backup
@@ -129,6 +129,7 @@ class MOBILEPolicy(BasePolicy):
         return rollout_transitions, \
             {"num_transitions": num_transitions, "reward_mean": rewards_arr.mean()}
     
+    #compute U(s,a) in paper
     @ torch.no_grad()
     def compute_lcb(self, obss: torch.Tensor, actions: torch.Tensor):
         # compute next q std
@@ -155,21 +156,27 @@ class MOBILEPolicy(BasePolicy):
         with torch.no_grad():
             penalty = self.compute_lcb(obss, actions)
             penalty[:len(real_batch["rewards"])] = 0.0
-
+            #Q 值最大化备份
             if self._max_q_backup:
+                #sample 10 actions
                 tmp_next_obss = next_obss.unsqueeze(1) \
                     .repeat(1, 10, 1) \
                     .view(batch_size * 10, next_obss.shape[-1])
                 tmp_next_actions, _ = self.actforward(tmp_next_obss)
+                #select the max Q(10 results) in a fixed Critic Network \bar{Q_ψ_k}
                 tmp_next_qs = torch.cat([critic_old(tmp_next_obss, tmp_next_actions) for critic_old in self.critics_old], 1)
                 tmp_next_qs = tmp_next_qs.view(batch_size, 10, len(self.critics_old)).max(1)[0].view(-1, len(self.critics_old))
+                #select the min Q in all \bar{Q_ψ_k}_{i}
                 next_q = torch.min(tmp_next_qs, 1)[0].reshape(-1, 1)
             else:
+            #未采用max_q_backup，相当于只有单次采样，要考虑熵项
                 next_actions, next_log_probs = self.actforward(next_obss)
                 next_qs = torch.cat([critic_old(next_obss, next_actions) for critic_old in self.critics_old], 1)
                 next_q = torch.min(next_qs, 1)[0].reshape(-1, 1)
+                #生成动作的概率分布需要加上熵
                 if not self._deteterministic_backup:
                     next_q -= self._alpha * next_log_probs
+            #TD target: y in paper
             target_q = (rewards - self._penalty_coef * penalty) + self._gamma * (1 - terminals) * next_q
             target_q = torch.clamp(target_q, 0, None)
 

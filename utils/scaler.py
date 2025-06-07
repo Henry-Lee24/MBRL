@@ -2,7 +2,7 @@ import numpy as np
 import os.path as path
 import torch
 
-
+#应该是归一化用的
 class StandardScaler(object):
     def __init__(self):
         pass

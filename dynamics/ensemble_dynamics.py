@@ -34,6 +34,7 @@ class EnsembleDynamics(BaseDynamics):
         "imagine single forward step"
         obs_act = np.concatenate([obs, action], axis=-1)
         obs_act = self.scaler.transform(obs_act)
+        #经过model的forward得到ensemble的mean和logvar
         mean, logvar = self.model(obs_act)
         mean = mean.cpu().numpy()
         logvar = logvar.cpu().numpy()
@@ -68,6 +69,8 @@ class EnsembleDynamics(BaseDynamics):
                 raise ValueError
             penalty = np.expand_dims(penalty, 1).astype(np.float32)
             assert penalty.shape == reward.shape
+            #####这里后续需要修改，更改penalty，这里代码中_penalty_coef为0
+            ####################################################
             reward = reward - self._penalty_coef * penalty
             info["penalty"] = penalty
         
@@ -139,6 +142,7 @@ class EnsembleDynamics(BaseDynamics):
     ) -> None:
         inputs, targets = self.format_samples_for_training(data)
         data_size = inputs.shape[0]
+        #验证集
         holdout_size = min(int(data_size * holdout_ratio), 1000)
         train_size = data_size - holdout_size
         train_splits, holdout_splits = torch.utils.data.random_split(range(data_size), (train_size, holdout_size))
@@ -150,6 +154,7 @@ class EnsembleDynamics(BaseDynamics):
         holdout_inputs = self.scaler.transform(holdout_inputs)
         holdout_losses = [1e10 for i in range(self.model.num_ensemble)]
 
+        #对每一个ensemble模型生成索引
         data_idxes = np.random.randint(train_size, size=[self.model.num_ensemble, train_size])
         def shuffle_rows(arr):
             idxes = np.argsort(np.random.uniform(size=arr.shape), axis=-1)

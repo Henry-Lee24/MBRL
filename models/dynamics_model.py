@@ -14,7 +14,7 @@ class Swish(nn.Module):
         x = x * torch.sigmoid(x)
         return x
 
-
+#类似于截断函数，但是保持其可导性，能计算梯度
 def soft_clamp(
     x : torch.Tensor,
     _min: Optional[torch.Tensor] = None,
@@ -60,8 +60,10 @@ class EnsembleDynamicsModel(nn.Module):
             module_list.append(EnsembleLinear(in_dim, out_dim, num_ensemble, weight_decay))
         self.backbones = nn.ModuleList(module_list)
 
+        #最后一层输出
         self.output_layer = EnsembleLinear(
             hidden_dims[-1],
+            #s'和reward的均值和方差
             2 * (obs_dim + self._with_reward),
             num_ensemble,
             weight_decays[-1]

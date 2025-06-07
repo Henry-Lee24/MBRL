@@ -9,6 +9,7 @@ class MLP(nn.Module):
     def __init__(
         self,
         input_dim: int,
+        #列表或者元组都行，例如[256,256]
         hidden_dims: Union[List[int], Tuple[int]],
         output_dim: Optional[int] = None,
         activation: nn.Module = nn.ReLU,
@@ -17,12 +18,14 @@ class MLP(nn.Module):
         super().__init__()
         hidden_dims = [input_dim] + list(hidden_dims)
         model = []
+        #假设输入为64，则in_dim为[64,256],out_dim为[256,256]
         for in_dim, out_dim in zip(hidden_dims[:-1], hidden_dims[1:]):
             model += [nn.Linear(in_dim, out_dim), activation()]
             if dropout_rate is not None:
                 model += [nn.Dropout(p=dropout_rate)]
 
         self.output_dim = hidden_dims[-1]
+        #有output_dim则最后一层的输出维度为output_dim并加到模型中
         if output_dim is not None:
             model += [nn.Linear(hidden_dims[-1], output_dim)]
             self.output_dim = output_dim
@@ -43,12 +46,12 @@ class EnsembleLinear(nn.Module):
         super().__init__()
 
         self.num_ensemble = num_ensemble
-
+        #等价于self.weight=nn.Parameter(torch.zeros(num_ensemble, input_dim, output_dim))
         self.register_parameter("weight", nn.Parameter(torch.zeros(num_ensemble, input_dim, output_dim)))
         self.register_parameter("bias", nn.Parameter(torch.zeros(num_ensemble, 1, output_dim)))
 
         nn.init.trunc_normal_(self.weight, std=1/(2*input_dim**0.5))
-
+        #不计算权重
         self.register_parameter("saved_weight", nn.Parameter(self.weight.detach().clone()))
         self.register_parameter("saved_bias", nn.Parameter(self.bias.detach().clone()))
 

@@ -15,6 +15,7 @@ class NormalWrapper(torch.distributions.Normal):
 
 
 class TanhNormalWrapper(torch.distributions.Normal):
+    #先将action通过arctanh函数得到raw_action，然后计算对数概率，方便后续调用tanh函数
     def log_prob(self, action, raw_action=None):
         if raw_action is None:
             raw_action = self.arctanh(action)
@@ -22,7 +23,7 @@ class TanhNormalWrapper(torch.distributions.Normal):
         eps = 1e-6
         log_prob = log_prob - torch.log((1 - action.pow(2)) + eps).sum(-1, keepdim=True)
         return log_prob
-
+    
     def mode(self):
         raw_action = self.mean
         action = torch.tanh(self.mean)
@@ -44,8 +45,11 @@ class DiagGaussian(nn.Module):
         self,
         latent_dim,
         output_dim,
+        ## 是否限制均值范围（默认限制在[-max_mu, max_mu]）
         unbounded=False,
+        # 是否独立学习标准差参数
         conditioned_sigma=False,
+        # 均值最大绝对值（当unbounded=False时生效）
         max_mu=1.0,
         sigma_min=-5.0,
         sigma_max=2.0
@@ -63,18 +67,24 @@ class DiagGaussian(nn.Module):
         self._sigma_max = sigma_max
 
     def forward(self, logits):
+        #算均值
         mu = self.mu(logits)
         if not self._unbounded:
             mu = self._max * torch.tanh(mu)
+        #独立标准差，分别计算每一个batch的
         if self._c_sigma:
             sigma = torch.clamp(self.sigma(logits), min=self._sigma_min, max=self._sigma_max).exp()
+        #固定标准差，即每一个batch的标准差都一样
         else:
+            #len返回维度数
             shape = [1] * len(mu.shape)
+            #应该是shape[-1] = -1，只不过没用到
             shape[1] = -1
+            #广播，赋给所有的batch
             sigma = (self.sigma_param.view(shape) + torch.zeros_like(mu)).exp()
         return NormalWrapper(mu, sigma)
 
-
+#继承
 class TanhDiagGaussian(DiagGaussian):
     def __init__(
         self,

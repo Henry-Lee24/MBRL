@@ -47,3 +47,18 @@ class Critic(nn.Module):
         logits = self.backbone(obs)
         values = self.last(logits)
         return values
+
+class Critic_V(nn.Module):
+    def __init__(self, backbone: nn.Module, device: str = "cpu") -> None:
+        super().__init__()
+
+        self.device = torch.device(device)
+        self.backbone = backbone.to(device)
+        latent_dim = getattr(backbone, "output_dim")
+        self.last = nn.Linear(latent_dim, 1).to(device)
+
+    def forward(self, obs: Union[np.ndarray, torch.Tensor]) -> torch.Tensor:
+        obs = torch.as_tensor(obs, device=self.device, dtype=torch.float32)
+        logits = self.backbone(obs)
+        values = self.last(logits)
+        return values

@@ -1,7 +1,7 @@
 from .gym import *
 from .adroit import *
 from .neorl import *
-
+##基本上只改rollout_length=1或5 和penalty_coef，有些改real_ratio
 
 loaded_args = {
     # d4rl gym

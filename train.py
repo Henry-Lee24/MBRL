@@ -10,7 +10,7 @@ import torch
 
 
 from models.nets import MLP
-from models.actor_critic import ActorProb, Critic
+from models.actor_critic import ActorProb, Critic, Critic_V
 from models.dist import TanhDiagGaussian
 from models.dynamics_model import EnsembleDynamicsModel
 from dynamics import EnsembleDynamics
@@ -34,6 +34,7 @@ def get_args():
     known_args, _ = parser.parse_known_args()
     default_args = loaded_args[known_args.task]
     for arg_key, default_value in default_args.items():
+        #print(arg_key, default_value)
         parser.add_argument(f'--{arg_key}', default=default_value, type=type(default_value))
 
     return parser.parse_args()
@@ -67,8 +68,10 @@ def train(args=get_args()):
     env.seed(args.seed)
 
     # create policy model
+    #hidden_dims = [256, 256]
     actor_backbone = MLP(input_dim=np.prod(args.obs_shape), hidden_dims=args.hidden_dims)
     dist = TanhDiagGaussian(
+        #获取actor_backbone中的output_dim这个变量
         latent_dim=getattr(actor_backbone, "output_dim"),
         output_dim=args.action_dim,
         unbounded=True,
@@ -83,11 +86,19 @@ def train(args=get_args()):
     critics = torch.nn.ModuleList(critics)
     critics_optim = torch.optim.Adam(critics.parameters(), lr=args.critic_lr)
 
+    critics_V = []
+    for i in range(args.num_q_ensemble):
+        critic_V_backbone = MLP(input_dim=np.prod(args.obs_shape), hidden_dims=args.hidden_dims)
+        critics_V.append(Critic_V(critic_V_backbone, args.device))
+    critics_V = torch.nn.ModuleList(critics_V)
+    critics_V_optim = torch.optim.Adam(critics_V.parameters(), lr=args.critic_lr)
+
+    #余弦退火调度器
     if args.lr_scheduler:
         lr_scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(actor_optim, args.epoch)
     else:
         lr_scheduler = None
-
+    #自动温度系数调整机制
     if args.auto_alpha:
         target_entropy = args.target_entropy if args.target_entropy \
             else -np.prod(env.action_space.shape)
@@ -102,6 +113,7 @@ def train(args=get_args()):
 
     # create dynamics
     load_dynamics_model = True if args.load_dynamics_path else False
+    #动态模型，预测r和s‘，和actor和critic的backbone不同，隐藏层参数不一样
     dynamics_model = EnsembleDynamicsModel(
         obs_dim=np.prod(args.obs_shape),
         action_dim=args.action_dim,
@@ -115,7 +127,9 @@ def train(args=get_args()):
         dynamics_model.parameters(),
         lr=args.dynamics_lr
     )
+    #归一化
     scaler = StandardScaler()
+    #判断终止状态
     termination_fn = get_termination_fn(task=args.task)
     dynamics = EnsembleDynamics(
         dynamics_model,
