@@ -9,6 +9,7 @@ from copy import deepcopy
 from collections import defaultdict
 from policies import BasePolicy
 from dynamics import BaseDynamics
+from typing import Optional
 
 
 class MOBILEPolicy(BasePolicy):
@@ -23,6 +24,7 @@ class MOBILEPolicy(BasePolicy):
         critics: nn.ModuleList,
         actor_optim: torch.optim.Optimizer,
         critics_optim: torch.optim.Optimizer,
+        critics_V: Optional[nn.ModuleList] = None,
         tau: float = 0.005,
         gamma: float  = 0.99,
         alpha: Union[float, Tuple[float, torch.Tensor, torch.optim.Optimizer]] = 0.2,
@@ -41,6 +43,10 @@ class MOBILEPolicy(BasePolicy):
 
         self.actor_optim = actor_optim
         self.critics_optim = critics_optim
+        # 添加critics_V
+        self.critics_V = critics_V
+        if self.critics_V is not None:
+            self.critics_V.eval()  # 设置为评估模式
 
         self._tau = tau
         self._gamma = gamma
@@ -129,6 +135,18 @@ class MOBILEPolicy(BasePolicy):
         return rollout_transitions, \
             {"num_transitions": num_transitions, "reward_mean": rewards_arr.mean()}
     
+    # 添加一个使用critics_V的方法
+    @torch.no_grad()
+    def get_state_value(self, obs: torch.Tensor) -> torch.Tensor:
+        """
+        使用预训练的critics_V获取状态值估计
+        """
+        if self.critics_V is None:
+            raise ValueError("critics_V未提供")
+        
+        values = torch.cat([critic_v(obs) for critic_v in self.critics_V], 1)
+        return torch.mean(values, 1)[0].reshape(-1, 1)
+    
     #compute U(s,a) in paper
     @ torch.no_grad()
     def compute_lcb(self, obss: torch.Tensor, actions: torch.Tensor):
@@ -177,6 +195,9 @@ class MOBILEPolicy(BasePolicy):
                 if not self._deteterministic_backup:
                     next_q -= self._alpha * next_log_probs
             #TD target: y in paper
+            ##########################################
+            ##需要在这边去修改penalty的实现方式
+            ###########################################
             target_q = (rewards - self._penalty_coef * penalty) + self._gamma * (1 - terminals) * next_q
             target_q = torch.clamp(target_q, 0, None)
 

@@ -173,7 +173,7 @@ class EnsembleDynamics(BaseDynamics):
             logger.set_timestep(epoch)
             logger.dumpkvs(exclude=["policy_training_progress"])
 
-            # shuffle data for each base learner
+            # shuffle data for each base learner打乱索引
             data_idxes = shuffle_rows(data_idxes)
 
             indexes = []

@@ -1,8 +1,8 @@
-# Model-Bellman Inconsistency Penalized Offline Policy Optimization (MOBILE)
+# MVP
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/yihaosun1124/mobile/blob/main/LICENSE)
 
-Code for MOBILE: [Model-Bellman Inconsistency Penalized Offline Policy Optimization](https://openreview.net/forum?id=rwLwGPdzDD).
+
 
 ## Requirements
 

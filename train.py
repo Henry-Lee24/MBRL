@@ -22,6 +22,7 @@ from utils.logger import Logger, make_log_dirs
 from utils.policy_trainer import PolicyTrainer
 from policies import MOBILEPolicy
 from configs import loaded_args
+from utils.critic_v_trainer import CriticVTrainer
 
 
 def get_args():
@@ -30,6 +31,9 @@ def get_args():
     parser.add_argument("--task", type=str, default="walker2d-medium-expert-v2")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--device", type=str, default="cuda" if torch.cuda.is_available() else "cpu")
+    parser.add_argument("--train-critic-v", type=bool, default=True, help="是否训练Critic_V网络")
+    parser.add_argument("--load-critic-v-path", type=str, default="", help="预训练的Critic_V模型路径")
+    parser.add_argument("--critic-v-max-epochs", type=int, default=100, help="Critic_V训练的最大epoch数")
 
     known_args, _ = parser.parse_known_args()
     default_args = loaded_args[known_args.task]
@@ -86,6 +90,7 @@ def train(args=get_args()):
     critics = torch.nn.ModuleList(critics)
     critics_optim = torch.optim.Adam(critics.parameters(), lr=args.critic_lr)
 
+    #增加一个V critic集成网络，先用已有数据拟合
     critics_V = []
     for i in range(args.num_q_ensemble):
         critic_V_backbone = MLP(input_dim=np.prod(args.obs_shape), hidden_dims=args.hidden_dims)
@@ -141,21 +146,7 @@ def train(args=get_args()):
     if args.load_dynamics_path:
         dynamics.load(args.load_dynamics_path)
 
-    # create policy
-    policy = MOBILEPolicy(
-        dynamics,
-        actor,
-        critics,
-        actor_optim,
-        critics_optim,
-        tau=args.tau,
-        gamma=args.gamma,
-        alpha=alpha,
-        penalty_coef=args.penalty_coef,
-        num_samples=args.num_samples,
-        deterministic_backup=args.deterministic_backup,
-        max_q_backup=args.max_q_backup
-    )
+    
 
     # create buffer
     real_buffer = ReplayBuffer(
@@ -192,6 +183,70 @@ def train(args=get_args()):
     logger = Logger(log_dirs, output_config)
     logger.log_hyperparameters(vars(args))
 
+    # 训练或加载 Critic_V
+    if args.load_critic_v_path:
+        # 加载预训练的Critic_V模型
+        critics_V.load_state_dict(torch.load(args.load_critic_v_path))
+        # 冻结参数
+        for param in critics_V.parameters():
+            param.requires_grad = False
+        critics_V.eval()
+        logger.log(f"从 {args.load_critic_v_path} 加载预训练的Critic_V模型")
+    elif args.train_critic_v:
+        # 创建并训练Critic_V
+        critic_v_trainer = CriticVTrainer(
+            critics_V=critics_V,
+            critics_V_optim=critics_V_optim,
+            tau=args.tau,
+            gamma=args.gamma,
+            device=args.device,
+            deterministic_backup=args.deterministic_backup,
+            max_v_backup=args.max_q_backup,
+            num_samples=args.num_samples,
+            lr_scheduler=lr_scheduler
+        )
+        
+        critic_v_trainer.train(
+            real_buffer.sample_all(),
+            logger,
+            #max_epochs=args.critic_v_max_epochs,
+            batch_size=args.batch_size,
+            save_path=logger.model_dir
+        )
+        
+        # 训练后冻结参数
+        for param in critics_V.parameters():
+            param.requires_grad = False
+        critics_V.eval()
+    
+    # train
+    if not load_dynamics_model:
+        dynamics.train(
+            real_buffer.sample_all(),
+            logger,
+            max_epochs_since_update=args.max_epochs_since_update,
+            max_epochs=args.dynamics_max_epochs
+        )
+
+
+    # create policy
+    policy = MOBILEPolicy(
+        dynamics,
+        actor,
+        critics,
+        actor_optim,
+        critics_optim,
+        critics_V=critics_V,
+        tau=args.tau,
+        gamma=args.gamma,
+        alpha=alpha,
+        penalty_coef=args.penalty_coef,
+        num_samples=args.num_samples,
+        deterministic_backup=args.deterministic_backup,
+        max_q_backup=args.max_q_backup
+    )
+
+
     # create policy trainer
     policy_trainer = PolicyTrainer(
         policy=policy,
@@ -206,16 +261,7 @@ def train(args=get_args()):
         real_ratio=args.real_ratio,
         eval_episodes=args.eval_episodes,
         lr_scheduler=lr_scheduler
-    )
-
-    # train
-    if not load_dynamics_model:
-        dynamics.train(
-            real_buffer.sample_all(),
-            logger,
-            max_epochs_since_update=args.max_epochs_since_update,
-            max_epochs=args.dynamics_max_epochs
-        )
+    )   
     
     policy_trainer.train()
 
