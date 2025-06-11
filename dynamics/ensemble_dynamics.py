@@ -43,9 +43,10 @@ class EnsembleDynamics(BaseDynamics):
 
         ensemble_samples = (mean + np.random.normal(size=mean.shape) * std).astype(np.float32)
 
-        # choose one model from ensemble
+        # choose one model from ensemble to generate next_obs and reward
         num_models, batch_size, _ = ensemble_samples.shape
         model_idxs = self.model.random_elite_idxs(batch_size)
+        #高级索引，取出ensemble中对应model_idxs的样本
         samples = ensemble_samples[model_idxs, np.arange(batch_size)]
         
         next_obs = samples[..., :-1]

@@ -23,6 +23,7 @@ from utils.policy_trainer import PolicyTrainer
 from policies import MOBILEPolicy
 from configs import loaded_args
 from utils.critic_v_trainer import CriticVTrainer
+from utils.model_data_generator import ModelDataGenerator
 
 
 def get_args():
@@ -33,6 +34,7 @@ def get_args():
     parser.add_argument("--device", type=str, default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--train-critic-v", type=bool, default=True, help="是否训练Critic_V网络")
     parser.add_argument("--load-critic-v-path", type=str, default="", help="预训练的Critic_V模型路径")
+    parser.add_argument("--load-critic-v-model-path", type=str, default="", help="预训练的Critic_V_model路径")
     parser.add_argument("--critic-v-max-epochs", type=int, default=100, help="Critic_V训练的最大epoch数")
 
     known_args, _ = parser.parse_known_args()
@@ -90,13 +92,21 @@ def train(args=get_args()):
     critics = torch.nn.ModuleList(critics)
     critics_optim = torch.optim.Adam(critics.parameters(), lr=args.critic_lr)
 
-    #增加一个V critic集成网络，先用已有数据拟合
+    #增加一个V critic集成网络，先用已有的离线数据拟合
     critics_V = []
     for i in range(args.num_q_ensemble):
         critic_V_backbone = MLP(input_dim=np.prod(args.obs_shape), hidden_dims=args.hidden_dims)
         critics_V.append(Critic_V(critic_V_backbone, args.device))
     critics_V = torch.nn.ModuleList(critics_V)
     critics_V_optim = torch.optim.Adam(critics_V.parameters(), lr=args.critic_lr)
+
+    #增加一个V critic model集成网络，用模型生成的数据拟合
+    critics_V_model = []
+    for i in range(args.num_q_ensemble):
+        critic_V_model_backbone = MLP(input_dim=np.prod(args.obs_shape), hidden_dims=args.hidden_dims)
+        critics_V_model.append(Critic_V(critic_V_model_backbone, args.device))
+    critics_V_model = torch.nn.ModuleList(critics_V_model)
+    critics_V_model_optim = torch.optim.Adam(critics_V_model.parameters(), lr=args.critic_lr)
 
     #余弦退火调度器
     if args.lr_scheduler:
@@ -168,6 +178,17 @@ def train(args=get_args()):
         device=args.device
     )
 
+    # 创建model_buffer，容量与real_buffer相同
+    model_buffer = ReplayBuffer(
+        buffer_size=real_buffer._size,
+        obs_shape=args.obs_shape,
+        obs_dtype=np.float32,
+        action_dim=args.action_dim,
+        action_dtype=np.float32,
+        device=args.device
+    )
+
+
     # log
     log_dirs = make_log_dirs(
         args.task, args.algo_name, args.seed, vars(args),
@@ -219,7 +240,8 @@ def train(args=get_args()):
             param.requires_grad = False
         critics_V.eval()
     
-    # train
+
+    # train dynamics_model
     if not load_dynamics_model:
         dynamics.train(
             real_buffer.sample_all(),
@@ -227,6 +249,51 @@ def train(args=get_args()):
             max_epochs_since_update=args.max_epochs_since_update,
             max_epochs=args.dynamics_max_epochs
         )
+
+
+###########后面在critic_v_trainer里面或许可以加上一个标签（bool变量），来区分是离线数据还是模型生成数据拟合出来的V网络#########
+####################不然模型的文件名一样，会覆盖######################
+    # 使用环境模型生成数据(每一条数据是随机选择一个模型生成的，在实现rollout数据时，也是这样，或许需要改)
+    model_data_generator = ModelDataGenerator(dynamics, logger)
+    model_buffer = model_data_generator.generate_model_buffer(real_buffer,model_buffer,args)  
+    logger.log(f"Model buffer size: {model_buffer._size}")
+
+
+     # 训练或加载 Critic_V_model(环境生成数据的V网络)
+    if args.load_critic_v_model_path:
+        # 加载预训练的Critic_V_model模型
+        critics_V_model.load_state_dict(torch.load(args.load_critic_v_model_path))
+        # 冻结参数
+        for param in critics_V_model.parameters():
+            param.requires_grad = False
+        critics_V_model.eval()
+        logger.log(f"从 {args.load_critic_v_model_path} 加载预训练的Critic_V_model模型")
+    elif args.train_critic_v:
+        # 创建并训练Critic_V_model
+        critic_v_model_trainer = CriticVTrainer(
+            critics_V=critics_V_model,
+            critics_V_optim=critics_V_model_optim,
+            tau=args.tau,
+            gamma=args.gamma,
+            device=args.device,
+            deterministic_backup=args.deterministic_backup,
+            max_v_backup=args.max_q_backup,
+            num_samples=args.num_samples,
+            lr_scheduler=lr_scheduler
+        )
+        
+        critic_v_model_trainer.train(
+            model_buffer.sample_all(),
+            logger,
+            #max_epochs=args.critic_v_max_epochs,
+            batch_size=args.batch_size,
+            save_path=logger.model_dir
+        )
+        
+        # 训练后冻结参数
+        for param in critics_V_model.parameters():
+            param.requires_grad = False
+        critics_V_model.eval()
 
 
     # create policy

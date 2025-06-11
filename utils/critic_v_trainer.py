@@ -46,7 +46,6 @@ class CriticVTrainer:
         
         # 添加数据归一化器
         self.scaler = StandardScaler()
-        
         # 训练步数计数器
         self.update_counter = 0
     
