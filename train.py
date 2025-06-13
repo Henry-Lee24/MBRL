@@ -279,7 +279,8 @@ def train(args=get_args()):
             deterministic_backup=args.deterministic_backup,
             max_v_backup=args.max_q_backup,
             num_samples=args.num_samples,
-            lr_scheduler=lr_scheduler
+            lr_scheduler=lr_scheduler,
+            ifmodel=True
         )
         
         critic_v_model_trainer.train(
@@ -304,6 +305,7 @@ def train(args=get_args()):
         actor_optim,
         critics_optim,
         critics_V=critics_V,
+        critics_V_model=critics_V_model,
         tau=args.tau,
         gamma=args.gamma,
         alpha=alpha,

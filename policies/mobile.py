@@ -25,6 +25,7 @@ class MOBILEPolicy(BasePolicy):
         actor_optim: torch.optim.Optimizer,
         critics_optim: torch.optim.Optimizer,
         critics_V: Optional[nn.ModuleList] = None,
+        critics_V_model: Optional[nn.ModuleList] = None,
         tau: float = 0.005,
         gamma: float  = 0.99,
         alpha: Union[float, Tuple[float, torch.Tensor, torch.optim.Optimizer]] = 0.2,
@@ -47,6 +48,11 @@ class MOBILEPolicy(BasePolicy):
         self.critics_V = critics_V
         if self.critics_V is not None:
             self.critics_V.eval()  # 设置为评估模式
+        
+        # 添加critics_V_model
+        self.critics_V_model = critics_V_model
+        if self.critics_V_model is not None:
+            self.critics_V_model.eval()  # 设置为评估模式
 
         self._tau = tau
         self._gamma = gamma
@@ -135,6 +141,7 @@ class MOBILEPolicy(BasePolicy):
         return rollout_transitions, \
             {"num_transitions": num_transitions, "reward_mean": rewards_arr.mean()}
     
+    ############可能会有输入obss的归一化问题，后面需要注意################
     # 添加一个使用critics_V的方法
     @torch.no_grad()
     def get_state_value(self, obs: torch.Tensor) -> torch.Tensor:
@@ -146,21 +153,46 @@ class MOBILEPolicy(BasePolicy):
         
         values = torch.cat([critic_v(obs) for critic_v in self.critics_V], 1)
         return torch.mean(values, 1)[0].reshape(-1, 1)
-    
+
+    # 添加一个使用critics_V_model的方法
+    @torch.no_grad()
+    def get_state_value_model(self, obs: torch.Tensor) -> torch.Tensor:
+        """
+        使用预训练的critics_V_model获取状态值估计
+        """
+        if self.critics_V_model is None:
+            raise ValueError("critics_V_model未提供")
+
+        values = torch.cat([critic_v_model(obs) for critic_v_model in self.critics_V_model], 1)
+        return torch.mean(values, 1)[0].reshape(-1, 1)
+
+       
     #compute U(s,a) in paper
     @ torch.no_grad()
-    def compute_lcb(self, obss: torch.Tensor, actions: torch.Tensor):
-        # compute next q std
-        pred_next_obss = self.dynamics.predict_next_obs(obss, actions, self._num_samples)
-        num_samples, num_ensembles, batch_size, obs_dim = pred_next_obss.shape
-        pred_next_obss = pred_next_obss.reshape(-1, obs_dim)
-        pred_next_actions, _ = self.actforward(pred_next_obss)
-        
-        pred_next_qs =  torch.cat([critic_old(pred_next_obss, pred_next_actions) for critic_old in self.critics_old], 1)
-        pred_next_qs = torch.min(pred_next_qs, 1)[0].reshape(num_samples, num_ensembles, batch_size, 1)
-        penalty = pred_next_qs.mean(0).std(0)
-
-        return penalty
+    def compute_lcb(self, obss: torch.Tensor, actions: torch.Tensor, next_obss: torch.Tensor):
+        # 使用预训练的状态值函数计算penalty
+        if self.critics_V is not None and self.critics_V_model is not None:
+            # 获取真实环境下的状态值估计
+            v_real = self.get_state_value(next_obss)
+            # 获取模型环境下的状态值估计  
+            v_model = self.get_state_value_model(next_obss)
+            # 计算差值作为penalty
+            penalty = v_model - v_real
+            return penalty
+        else:
+            # 如果没有预训练的状态值函数，使用原来的方法
+            # compute next q std
+            pred_next_obss = self.dynamics.predict_next_obs(obss, actions, self._num_samples)
+            ######num_samples采样次数，之后去平均； num_ensembles集成模型的个数，之后取标准差作为penalty
+            num_samples, num_ensembles, batch_size, obs_dim = pred_next_obss.shape
+            pred_next_obss = pred_next_obss.reshape(-1, obs_dim)
+            pred_next_actions, _ = self.actforward(pred_next_obss)
+            
+            pred_next_qs =  torch.cat([critic_old(pred_next_obss, pred_next_actions) for critic_old in self.critics_old], 1)
+            ###有两个Q网络，之后取最小值，减少高估
+            pred_next_qs = torch.min(pred_next_qs, 1)[0].reshape(num_samples, num_ensembles, batch_size, 1)
+            penalty = pred_next_qs.mean(0).std(0)
+            return penalty
 
     def learn(self, batch: Dict) -> Dict[str, float]:
         real_batch, fake_batch = batch["real"], batch["fake"]
@@ -172,7 +204,9 @@ class MOBILEPolicy(BasePolicy):
         # update critic
         qs = torch.stack([critic(obss, actions) for critic in self.critics], 0)
         with torch.no_grad():
-            penalty = self.compute_lcb(obss, actions)
+            #######只要改这个地方的penalty计算方式就可以了#######
+            ########penalty.shape为（batch_size,1）#######
+            penalty = self.compute_lcb(obss, actions, next_obss)
             penalty[:len(real_batch["rewards"])] = 0.0
             #Q 值最大化备份
             if self._max_q_backup:
@@ -196,7 +230,7 @@ class MOBILEPolicy(BasePolicy):
                     next_q -= self._alpha * next_log_probs
             #TD target: y in paper
             ##########################################
-            ##需要在这边去修改penalty的实现方式
+            ##需要在这边去修改penalty的实现方式,离最终状态的步长不一样，所以要有正则项###
             ###########################################
             target_q = (rewards - self._penalty_coef * penalty) + self._gamma * (1 - terminals) * next_q
             target_q = torch.clamp(target_q, 0, None)

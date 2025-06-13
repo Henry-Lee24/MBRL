@@ -26,6 +26,7 @@ class CriticVTrainer:
         deterministic_backup: bool = False,  # 确定性备份
         max_v_backup: bool = False,  # 最大值备份
         num_samples: int = 10,  # 用于max_v_backup的采样数
+        ifmodel: bool = False #判断是否为模型的V网络
     ) -> None:
         self.critics_V = critics_V
         # 创建目标网络并初始化为与主网络相同的权重
@@ -43,6 +44,7 @@ class CriticVTrainer:
         self.deterministic_backup = deterministic_backup
         self.max_v_backup = max_v_backup
         self.num_samples = num_samples
+        self.ifmodel = ifmodel
         
         # 添加数据归一化器
         self.scaler = StandardScaler()
@@ -140,7 +142,7 @@ class CriticVTrainer:
         min_improvement_threshold: float = 0.01,  # 新增：最小改进阈值
         save_path: Optional[str] = None,
         save_interval: int = 10,  # 每隔多少个epoch保存一次模型
-        verbose: bool = True  # 是否打印详细信息
+        verbose: bool = True,  # 是否打印详细信息
     ) -> None:
         """
         训练Critic_V网络,支持基于收敛的自动停止
@@ -186,7 +188,10 @@ class CriticVTrainer:
         cnt = 0  # 无改进计数器
         
         if verbose:
-            logger.log("训练 Critic_V 网络:")
+            if self.ifmodel:
+                logger.log("训练 Critic_V_model 网络:")
+            else:
+                logger.log("训练 Critic_V 网络:")
         
         while True:
             epoch += 1
@@ -223,10 +228,16 @@ class CriticVTrainer:
             
             # 日志记录
             if verbose:
-                logger.logkv("loss/critic_v_train_loss", train_loss)
-                logger.logkv("loss/critic_v_val_loss", val_loss)
-                logger.set_timestep(epoch)
-                logger.dumpkvs(exclude=["policy_training_progress"])
+                if self.ifmodel:
+                    logger.logkv("loss/critic_v_model_train_loss", train_loss)
+                    logger.logkv("loss/critic_v_model_val_loss", val_loss)
+                    logger.set_timestep(epoch)
+                    logger.dumpkvs(exclude=["policy_training_progress"])                
+                else:
+                    logger.logkv("loss/critic_v_train_loss", train_loss)
+                    logger.logkv("loss/critic_v_val_loss", val_loss)
+                    logger.set_timestep(epoch)
+                    logger.dumpkvs(exclude=["policy_training_progress"])
             
             # # 检查改进
             # if val_loss < pre_val_loss:
@@ -267,14 +278,25 @@ class CriticVTrainer:
             logger.log(f"最佳验证损失: {best_val_loss:.6f}")
         
         # 确保保存最终模型
-        if save_path and not os.path.exists(os.path.join(save_path, "critic_v_best.pth")):
-            os.makedirs(save_path, exist_ok=True)
-            torch.save({
-                'critics_V': self.critics_V.state_dict(),
-                'critics_V_target': self.critics_V_target.state_dict(),
-                'optimizer': self.critics_V_optim.state_dict(),
-                'epoch': epoch,
-            }, os.path.join(save_path, "critic_v_final.pth"))
+        if self.ifmodel:
+            ################注意的是，要是存在改模型的pth文件，可能要注意是否覆盖了########################
+            if save_path and not os.path.exists(os.path.join(save_path, "critic_v_model_final.pth")):
+                os.makedirs(save_path, exist_ok=True)
+                torch.save({
+                    'critics_V_model': self.critics_V.state_dict(),
+                    'critics_V_model_target': self.critics_V_target.state_dict(),
+                    'optimizer': self.critics_V_optim.state_dict(),
+                    'epoch': epoch,
+                }, os.path.join(save_path, "critic_v_model_final.pth"))
+        else:
+            if save_path and not os.path.exists(os.path.join(save_path, "critic_v_final.pth")):
+                os.makedirs(save_path, exist_ok=True)
+                torch.save({
+                    'critics_V': self.critics_V.state_dict(),
+                    'critics_V_target': self.critics_V_target.state_dict(),
+                    'optimizer': self.critics_V_optim.state_dict(),
+                    'epoch': epoch,
+                }, os.path.join(save_path, "critic_v_final.pth"))
     
     def load(self, load_path: str, map_location: Optional[str] = None) -> None:
         """
