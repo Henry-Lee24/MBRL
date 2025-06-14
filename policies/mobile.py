@@ -29,7 +29,7 @@ class MOBILEPolicy(BasePolicy):
         tau: float = 0.005,
         gamma: float  = 0.99,
         alpha: Union[float, Tuple[float, torch.Tensor, torch.optim.Optimizer]] = 0.2,
-        penalty_coef: float = 1.0,
+        penalty_coef: float = 0.3,
         num_samples: int = 10,
         deterministic_backup: bool = False,
         max_q_backup: bool = False

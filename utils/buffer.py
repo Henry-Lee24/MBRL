@@ -59,7 +59,7 @@ class ReplayBuffer:
     ) -> None:
         batch_size = len(obss)
         indexes = np.arange(self._ptr, self._ptr + batch_size) % self._max_size
-
+        #print(f"replay buffer: bs = {batch_size}")
         self.observations[indexes] = np.array(obss).copy()
         self.next_observations[indexes] = np.array(next_obss).copy()
         self.actions[indexes] = np.array(actions).copy()
@@ -68,6 +68,8 @@ class ReplayBuffer:
 
         self._ptr = (self._ptr + batch_size) % self._max_size
         self._size = min(self._size + batch_size, self._max_size)
+        #print(f"replay buffer: self._size = {self._size}")
+
     
     def load_dataset(self, dataset: Dict[str, np.ndarray]) -> None:
         observations = np.array(dataset["observations"], dtype=self.obs_dtype)

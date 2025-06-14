@@ -7,6 +7,7 @@ from torch.utils.data import DataLoader, TensorDataset, random_split
 from utils.logger import Logger
 from utils.scaler import StandardScaler
 from copy import deepcopy
+from utils.buffer import ReplayBuffer
 
 
 class CriticVTrainer:
@@ -128,6 +129,153 @@ class CriticVTrainer:
             self.lr_scheduler.step()
 
         return loss.item()
+    
+    def train_with_batched_data(self, 
+                               real_buffer: ReplayBuffer,
+                               model_data_generator,
+                               args,
+                               logger: Logger,
+                               max_epochs: int = 200,
+                               batch_size: int = 256,
+                               data_gen_batch_size: int = 1024,  # 数据生成批量大小
+                               save_path: Optional[str] = None,
+                               verbose: bool = True) -> None:
+        """
+        使用批量生成的数据进行训练，避免显存爆炸
+        """
+        if verbose:
+            if self.ifmodel:
+                logger.log("开始批量训练 Critic_V_model 网络:")
+            else:
+                logger.log("开始批量训练 Critic_V 网络:")
+        
+        # 创建临时buffer用于批量数据
+        temp_buffer = ReplayBuffer(
+            buffer_size=data_gen_batch_size,
+            obs_shape=args.obs_shape,
+            obs_dtype=np.float32,
+            action_dim=args.action_dim,
+            action_dtype=np.float32,
+            device=args.device
+        )
+        
+        # 获取真实数据总量
+        real_data = real_buffer.sample_all()
+        total_samples = len(real_data["observations"])
+        
+        best_val_loss = float('inf')
+        
+        for epoch in range(max_epochs):
+            epoch_loss = 0.0
+            num_batches = 0
+            
+            # 分批生成和训练
+            for i in range(0, total_samples, data_gen_batch_size):
+                # 清空临时buffer
+                temp_buffer._ptr = 0
+                temp_buffer._size = 0
+                
+                # 获取当前批次的真实数据
+                end_idx = min(i + data_gen_batch_size, total_samples)
+                batch_real_obs = real_data["observations"][i:end_idx]
+                batch_real_actions = real_data["actions"][i:end_idx]
+                
+                # 生成对应的模型数据
+                with torch.no_grad():
+                    next_obs, rewards, terminals, _ = model_data_generator.dynamics.step(
+                        batch_real_obs, batch_real_actions
+                    )
+                
+                # 添加到临时buffer
+                rollout_transitions = {
+                    "obss": batch_real_obs,
+                    "next_obss": next_obs,
+                    "actions": batch_real_actions,
+                    "rewards": rewards,
+                    "terminals": terminals
+                }
+                temp_buffer.add_batch(**rollout_transitions)
+                
+                # 使用这批数据进行训练
+                temp_data = temp_buffer.sample_all()
+                obss, next_obss, rewards, terminals = self.format_samples_for_training(temp_data)
+                
+                # 数据归一化
+                if not hasattr(self, 'scaler_fitted') or not self.scaler_fitted:
+                    self.scaler.fit(obss)
+                    self.scaler_fitted = True
+                
+                obss = self.scaler.transform(obss)
+                next_obss = self.scaler.transform(next_obss)
+                
+                # 转换为tensor
+                obss = torch.tensor(obss, device=self.device, dtype=torch.float32)
+                next_obss = torch.tensor(next_obss, device=self.device, dtype=torch.float32)
+                rewards = torch.tensor(rewards, device=self.device, dtype=torch.float32)
+                terminals = torch.tensor(terminals, device=self.device, dtype=torch.float32)
+                
+                # 分小批次训练
+                data_size = obss.shape[0]
+                for j in range(0, data_size, batch_size):
+                    end_j = min(j + batch_size, data_size)
+                    batch_obss = obss[j:end_j]
+                    batch_next_obss = next_obss[j:end_j]
+                    batch_rewards = rewards[j:end_j]
+                    batch_terminals = terminals[j:end_j]
+                    
+                    batch_loss = self.train_batch(batch_obss, batch_next_obss, batch_rewards, batch_terminals)
+                    epoch_loss += batch_loss
+                    num_batches += 1
+                
+                # 清理显存
+                if hasattr(torch.cuda, 'empty_cache'):
+                    torch.cuda.empty_cache()
+            
+            # 计算平均损失
+            avg_loss = epoch_loss / num_batches if num_batches > 0 else 0.0
+            
+            # 日志记录
+            if verbose:
+                if self.ifmodel:
+                    logger.logkv("loss/critic_v_model_train_loss", avg_loss)
+                    logger.set_timestep(epoch)
+                    logger.dumpkvs(exclude=["policy_training_progress"])
+                else:
+                    logger.logkv("loss/critic_v_train_loss", avg_loss)
+                    logger.set_timestep(epoch)
+                    logger.dumpkvs(exclude=["policy_training_progress"])
+            
+            # 保存最佳模型
+            if avg_loss < best_val_loss:
+                best_val_loss = avg_loss
+                if save_path:
+                    self._save_model(save_path, epoch)
+        
+        # 训练结束
+        self.critics_V.eval()
+        if verbose:
+            logger.log(f"批量训练完成，总共训练了 {max_epochs} 个epoch")
+            logger.log(f"最佳训练损失: {best_val_loss:.6f}")
+    
+    def _save_model(self, save_path: str, epoch: int) -> None:
+        """保存模型"""
+        import os
+        os.makedirs(save_path, exist_ok=True)
+        
+        if self.ifmodel:
+            torch.save({
+                'critics_V_model': self.critics_V.state_dict(),
+                'critics_V_model_target': self.critics_V_target.state_dict(),
+                'optimizer': self.critics_V_optim.state_dict(),
+                'epoch': epoch,
+            }, os.path.join(save_path, "critic_v_model_best.pth"))
+        else:
+            torch.save({
+                'critics_V': self.critics_V.state_dict(),
+                'critics_V_target': self.critics_V_target.state_dict(),
+                'optimizer': self.critics_V_optim.state_dict(),
+                'epoch': epoch,
+            }, os.path.join(save_path, "critic_v_best.pth"))
     
     def train(
         self,

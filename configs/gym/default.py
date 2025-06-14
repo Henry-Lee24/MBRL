@@ -28,7 +28,7 @@ default_args = {
     "num_samples": 10,
     "model_retain_epochs": 5,
     "real_ratio": 0.05,
-    "load_dynamics_path": None,
+    "load_dynamics_path": "./",
 
     "epoch": 3000,
     "step_per_epoch": 1000,

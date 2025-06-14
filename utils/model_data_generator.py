@@ -108,3 +108,54 @@ class ModelDataGenerator:
         self.logger.log(f"成功生成 {model_buffer._size} 条额外数据")
         
         return model_buffer
+    
+    def generate_model_buffer_batched(self, real_buffer: ReplayBuffer, model_buffer: ReplayBuffer, args, batch_size: int = 256) -> ReplayBuffer:
+        """
+        批量生成模型数据，避免显存爆炸
+        
+        Args:
+            real_buffer: 真实数据缓冲区
+            model_buffer: 模型数据缓冲区
+            args: 训练参数
+            batch_size: 批量大小
+            
+        Returns:
+            ReplayBuffer: 包含生成数据的缓冲区
+        """
+        self.logger.log(f"开始批量生成模型数据，批量大小: {batch_size}")
+        
+        # 获取真实数据
+        real_data = real_buffer.sample_all()
+        real_obs = real_data["observations"]
+        real_actions = real_data["actions"]
+        
+        total_samples = len(real_obs)
+        generated_count = 0
+        
+        # 批量处理
+        for i in range(0, total_samples, batch_size):
+            end_idx = min(i + batch_size, total_samples)
+            batch_obs = real_obs[i:end_idx]
+            batch_actions = real_actions[i:end_idx]
+            
+         
+            next_obs, rewards, terminals, _ = self.dynamics.step(batch_obs, batch_actions)
+            
+            # 组织数据
+            rollout_transitions = {
+                "obss": batch_obs,
+                "next_obss": next_obs,
+                "actions": batch_actions,
+                "rewards": rewards,
+                "terminals": terminals
+            }
+            
+            # 添加到buffer
+            model_buffer.add_batch(**rollout_transitions)
+            generated_count += len(batch_obs)
+            
+            if generated_count % (batch_size * 10) == 0:
+                self.logger.log(f"已生成 {generated_count}/{total_samples} 条模拟数据")
+        
+        self.logger.log(f"批量生成完成，总共生成 {model_buffer._size} 条模拟数据")
+        return model_buffer

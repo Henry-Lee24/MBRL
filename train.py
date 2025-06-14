@@ -255,7 +255,7 @@ def train(args=get_args()):
 ####################不然模型的文件名一样，会覆盖######################
     # 使用环境模型生成数据(每一条数据是随机选择一个模型生成的，在实现rollout数据时，也是这样，或许需要改)
     model_data_generator = ModelDataGenerator(dynamics, logger)
-    model_buffer = model_data_generator.generate_model_buffer(real_buffer,model_buffer,args)  
+    model_buffer = model_data_generator.generate_model_buffer_batched(real_buffer,model_buffer,args)  
     logger.log(f"Model buffer size: {model_buffer._size}")
 
 
@@ -290,6 +290,17 @@ def train(args=get_args()):
             batch_size=args.batch_size,
             save_path=logger.model_dir
         )
+        # # 使用批量训练方式，避免显存爆炸
+        # critic_v_model_trainer.train_with_batched_data(
+        #     real_buffer=real_buffer,
+        #     model_data_generator=model_data_generator,
+        #     args=args,
+        #     logger=logger,
+        #     max_epochs=args.critic_v_max_epochs if hasattr(args, 'critic_v_max_epochs') else 200,
+        #     batch_size=args.batch_size,
+        #     data_gen_batch_size=256,  # 可以根据显存大小调整
+        #     save_path=logger.model_dir
+        # )
         
         # 训练后冻结参数
         for param in critics_V_model.parameters():
