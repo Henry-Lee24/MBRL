@@ -74,7 +74,9 @@ class PolicyTrainer:
                 real_batch = self.real_buffer.sample(batch_size=real_sample_size)
                 fake_batch = self.fake_buffer.sample(batch_size=fake_sample_size)
                 batch = {"real": real_batch, "fake": fake_batch}
-                loss = self.policy.learn(batch)
+                print_penalty = (it == 0)
+                loss = self.policy.learn(batch, print_penalty=print_penalty)
+                #loss = self.policy.learn(batch)
                 pbar.set_postfix(**loss)
 
                 for k, v in loss.items():

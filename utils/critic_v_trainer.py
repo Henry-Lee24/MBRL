@@ -5,7 +5,6 @@ import torch.nn as nn
 from typing import Dict, Optional, List, Tuple, Union
 from torch.utils.data import DataLoader, TensorDataset, random_split
 from utils.logger import Logger
-from utils.scaler import StandardScaler
 from copy import deepcopy
 from utils.buffer import ReplayBuffer
 
@@ -47,8 +46,6 @@ class CriticVTrainer:
         self.num_samples = num_samples
         self.ifmodel = ifmodel
         
-        # 添加数据归一化器
-        self.scaler = StandardScaler()
         # 训练步数计数器
         self.update_counter = 0
     
@@ -61,7 +58,7 @@ class CriticVTrainer:
     
     def format_samples_for_training(self, data: Dict) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """
-        格式化数据用于训练Critic_V，返回numpy数组用于归一化
+        格式化数据用于训练Critic_V
         """
         obss = np.array(data["observations"])
         next_obss = np.array(data["next_observations"])
@@ -97,21 +94,26 @@ class CriticVTrainer:
             
             # 计算目标值: r + γ(1-d)V(s')
             target_values = rewards + self.gamma * (1 - terminals) * next_value
+            #target_values = torch.clamp(target_values, 0, None)
                 
         return target_values
     
-    def train_batch(self, obss: torch.Tensor, next_obss: torch.Tensor, rewards: torch.Tensor, terminals: torch.Tensor) -> float:
+    def train_batch(self, obss: torch.Tensor, next_obss: torch.Tensor, rewards: torch.Tensor, terminals: torch.Tensor, flag:bool) -> float:
         """
         训练一个批次的数据
         """
         self.critics_V.train()
         self.critics_V_optim.zero_grad()       
         # 计算目标值
-        target_values = self.compute_target_values(next_obss, rewards, terminals)     
+        target_values = self.compute_target_values(next_obss, rewards, terminals)
+        if flag:
+            print(f"target_train_value:{target_values.reshape(1,-1)[:,:30]}")     
         # 前向传播
-        values = torch.stack([critic_v(obss) for critic_v in self.critics_V], 0)     
+        values = torch.stack([critic_v(obss) for critic_v in self.critics_V], 0) 
+        if flag:
+            print(f"train_value:{values.reshape(2,-1)[:,:30]}") 
         # 计算损失 (MSE)
-        loss = ((values - target_values) ** 2).mean(dim=(1,2)).sum()
+        loss = ((values - target_values) ** 2).mean()
         # 反向传播
         loss.backward()        
         # 可选：梯度裁剪
@@ -129,133 +131,6 @@ class CriticVTrainer:
             self.lr_scheduler.step()
 
         return loss.item()
-    
-    def train_with_batched_data(self, 
-                               real_buffer: ReplayBuffer,
-                               model_data_generator,
-                               args,
-                               logger: Logger,
-                               max_epochs: int = 200,
-                               batch_size: int = 256,
-                               data_gen_batch_size: int = 1024,  # 数据生成批量大小
-                               save_path: Optional[str] = None,
-                               verbose: bool = True) -> None:
-        """
-        使用批量生成的数据进行训练，避免显存爆炸
-        """
-        if verbose:
-            if self.ifmodel:
-                logger.log("开始批量训练 Critic_V_model 网络:")
-            else:
-                logger.log("开始批量训练 Critic_V 网络:")
-        
-        # 创建临时buffer用于批量数据
-        temp_buffer = ReplayBuffer(
-            buffer_size=data_gen_batch_size,
-            obs_shape=args.obs_shape,
-            obs_dtype=np.float32,
-            action_dim=args.action_dim,
-            action_dtype=np.float32,
-            device=args.device
-        )
-        
-        # 获取真实数据总量
-        real_data = real_buffer.sample_all()
-        total_samples = len(real_data["observations"])
-        
-        best_val_loss = float('inf')
-        
-        for epoch in range(max_epochs):
-            epoch_loss = 0.0
-            num_batches = 0
-            
-            # 分批生成和训练
-            for i in range(0, total_samples, data_gen_batch_size):
-                # 清空临时buffer
-                temp_buffer._ptr = 0
-                temp_buffer._size = 0
-                
-                # 获取当前批次的真实数据
-                end_idx = min(i + data_gen_batch_size, total_samples)
-                batch_real_obs = real_data["observations"][i:end_idx]
-                batch_real_actions = real_data["actions"][i:end_idx]
-                
-                # 生成对应的模型数据
-                with torch.no_grad():
-                    next_obs, rewards, terminals, _ = model_data_generator.dynamics.step(
-                        batch_real_obs, batch_real_actions
-                    )
-                
-                # 添加到临时buffer
-                rollout_transitions = {
-                    "obss": batch_real_obs,
-                    "next_obss": next_obs,
-                    "actions": batch_real_actions,
-                    "rewards": rewards,
-                    "terminals": terminals
-                }
-                temp_buffer.add_batch(**rollout_transitions)
-                
-                # 使用这批数据进行训练
-                temp_data = temp_buffer.sample_all()
-                obss, next_obss, rewards, terminals = self.format_samples_for_training(temp_data)
-                
-                # 数据归一化
-                if not hasattr(self, 'scaler_fitted') or not self.scaler_fitted:
-                    self.scaler.fit(obss)
-                    self.scaler_fitted = True
-                
-                obss = self.scaler.transform(obss)
-                next_obss = self.scaler.transform(next_obss)
-                
-                # 转换为tensor
-                obss = torch.tensor(obss, device=self.device, dtype=torch.float32)
-                next_obss = torch.tensor(next_obss, device=self.device, dtype=torch.float32)
-                rewards = torch.tensor(rewards, device=self.device, dtype=torch.float32)
-                terminals = torch.tensor(terminals, device=self.device, dtype=torch.float32)
-                
-                # 分小批次训练
-                data_size = obss.shape[0]
-                for j in range(0, data_size, batch_size):
-                    end_j = min(j + batch_size, data_size)
-                    batch_obss = obss[j:end_j]
-                    batch_next_obss = next_obss[j:end_j]
-                    batch_rewards = rewards[j:end_j]
-                    batch_terminals = terminals[j:end_j]
-                    
-                    batch_loss = self.train_batch(batch_obss, batch_next_obss, batch_rewards, batch_terminals)
-                    epoch_loss += batch_loss
-                    num_batches += 1
-                
-                # 清理显存
-                if hasattr(torch.cuda, 'empty_cache'):
-                    torch.cuda.empty_cache()
-            
-            # 计算平均损失
-            avg_loss = epoch_loss / num_batches if num_batches > 0 else 0.0
-            
-            # 日志记录
-            if verbose:
-                if self.ifmodel:
-                    logger.logkv("loss/critic_v_model_train_loss", avg_loss)
-                    logger.set_timestep(epoch)
-                    logger.dumpkvs(exclude=["policy_training_progress"])
-                else:
-                    logger.logkv("loss/critic_v_train_loss", avg_loss)
-                    logger.set_timestep(epoch)
-                    logger.dumpkvs(exclude=["policy_training_progress"])
-            
-            # 保存最佳模型
-            if avg_loss < best_val_loss:
-                best_val_loss = avg_loss
-                if save_path:
-                    self._save_model(save_path, epoch)
-        
-        # 训练结束
-        self.critics_V.eval()
-        if verbose:
-            logger.log(f"批量训练完成，总共训练了 {max_epochs} 个epoch")
-            logger.log(f"最佳训练损失: {best_val_loss:.6f}")
     
     def _save_model(self, save_path: str, epoch: int) -> None:
         """保存模型"""
@@ -281,13 +156,13 @@ class CriticVTrainer:
         self,
         data: Dict,
         logger: Logger,
-        max_epochs: int = 200,  # 改为可选参数
+        max_epochs: int = 300,  # 改为可选参数
         batch_size: int = 256,
         holdout_ratio: float = 0.2,
         validation_interval: int = 5,
         #early_stopping_patience: int = 10,
         max_epochs_since_update: int = 5,  # 新增：最大无改进轮数
-        min_improvement_threshold: float = 0.01,  # 新增：最小改进阈值
+        min_improvement_threshold: float = 0.005,  # 新增：最小改进阈值
         save_path: Optional[str] = None,
         save_interval: int = 10,  # 每隔多少个epoch保存一次模型
         verbose: bool = True,  # 是否打印详细信息
@@ -295,46 +170,34 @@ class CriticVTrainer:
         """
         训练Critic_V网络,支持基于收敛的自动停止
         """
-        # 格式化数据
-        obss, next_obss, rewards, terminals = self.format_samples_for_training(data)
-        
-        # 数据分割
-        data_size = obss.shape[0]
-        holdout_size = min(int(data_size * holdout_ratio), 1000)
-        train_size = data_size - holdout_size
-        train_splits, holdout_splits = torch.utils.data.random_split(range(data_size), (train_size, holdout_size))
-        
-        # 分割数据
-        train_obss, train_next_obss = obss[train_splits.indices], next_obss[train_splits.indices]
-        train_rewards, train_terminals = rewards[train_splits.indices], terminals[train_splits.indices]
-        holdout_obss, holdout_next_obss = obss[holdout_splits.indices], next_obss[holdout_splits.indices]
-        holdout_rewards, holdout_terminals = rewards[holdout_splits.indices], terminals[holdout_splits.indices]
-        
-        # 数据归一化
-        # 对观测进行归一化
-        self.scaler.fit(train_obss)
-        train_obss = self.scaler.transform(train_obss)
-        holdout_obss = self.scaler.transform(holdout_obss)
-        train_next_obss = self.scaler.transform(train_next_obss)
-        holdout_next_obss = self.scaler.transform(holdout_next_obss)
-        
-        # 转换为tensor
-        train_obss = torch.tensor(train_obss, device=self.device, dtype=torch.float32)
-        train_next_obss = torch.tensor(train_next_obss, device=self.device, dtype=torch.float32)
-        train_rewards = torch.tensor(train_rewards, device=self.device, dtype=torch.float32)
-        train_terminals = torch.tensor(train_terminals, device=self.device, dtype=torch.float32)
-        
-        holdout_obss = torch.tensor(holdout_obss, device=self.device, dtype=torch.float32)
-        holdout_next_obss = torch.tensor(holdout_next_obss, device=self.device, dtype=torch.float32)
-        holdout_rewards = torch.tensor(holdout_rewards, device=self.device, dtype=torch.float32)
-        holdout_terminals = torch.tensor(holdout_terminals, device=self.device, dtype=torch.float32)
-        
         # 训练循环变量
         pre_val_loss = float('inf')
         best_val_loss = float('inf')
         epoch = 0
         cnt = 0  # 无改进计数器
+
+        # 格式化数据
+        obss, next_obss, rewards, terminals = self.format_samples_for_training(data)
+        print(f"obss.shape: {obss.shape}")
         
+        # 一次性分割数据，固定验证集
+        data_size = obss.shape[0]
+        holdout_size = min(int(data_size * holdout_ratio), 1000)
+        train_size = data_size - holdout_size
+        
+        # 固定验证集索引
+        np.random.seed(42)  # 设置随机种子确保验证集固定
+        all_indices = np.arange(data_size)
+        np.random.shuffle(all_indices)
+        holdout_indices = all_indices[:holdout_size]
+        train_indices_pool = all_indices[holdout_size:]  # 训练数据索引池
+        
+        # 固定验证集数据
+        holdout_obss = torch.tensor(obss[holdout_indices], device=self.device, dtype=torch.float32)
+        holdout_next_obss = torch.tensor(next_obss[holdout_indices], device=self.device, dtype=torch.float32)
+        holdout_rewards = torch.tensor(rewards[holdout_indices], device=self.device, dtype=torch.float32)
+        holdout_terminals = torch.tensor(terminals[holdout_indices], device=self.device, dtype=torch.float32)
+        #print(f"holdout_rewards: {holdout_rewards}")
         if verbose:
             if self.ifmodel:
                 logger.log("训练 Critic_V_model 网络:")
@@ -344,72 +207,80 @@ class CriticVTrainer:
         while True:
             epoch += 1
             
-            # 训练阶段
+            # 每个epoch重新打乱训练集顺序
+            np.random.shuffle(train_indices_pool)
+            train_indices = train_indices_pool.copy()
+            
+            # 获取打乱后的训练数据（保持为numpy数组，避免显存爆炸）
+            train_obss = obss[train_indices]
+            train_next_obss = next_obss[train_indices]
+            train_rewards = rewards[train_indices]
+            train_terminals = terminals[train_indices]
+            
+            # 训练阶段 - 遍历整个训练集
             self.critics_V.train()
-            train_loss = 0.0
+            total_train_loss = 0.0
+            num_batches = (train_size + batch_size - 1) // batch_size  # 向上取整
             
-            # 生成随机索引
-            batch_indices = torch.randperm(train_size)[:batch_size]
-            batch_obss = train_obss[batch_indices]
-            batch_next_obss = train_next_obss[batch_indices]
-            batch_rewards = train_rewards[batch_indices]
-            batch_terminals = train_terminals[batch_indices]
-
-            batch_loss = self.train_batch(batch_obss, batch_next_obss, batch_rewards, batch_terminals)
-            train_loss += batch_loss * batch_obss.size(0)
-             
-            train_loss /= train_size
+            for batch_idx in range(num_batches):
+                flag = False
+                if batch_idx % 1000 ==0:
+                    flag = True
+                start_idx = batch_idx * batch_size
+                end_idx = min(start_idx + batch_size, train_size)
+                
+                # 获取当前batch的数据并转换为tensor
+                batch_obss = torch.tensor(train_obss[start_idx:end_idx], device=self.device, dtype=torch.float32)
+                batch_next_obss = torch.tensor(train_next_obss[start_idx:end_idx], device=self.device, dtype=torch.float32)
+                batch_rewards = torch.tensor(train_rewards[start_idx:end_idx], device=self.device, dtype=torch.float32)
+                batch_terminals = torch.tensor(train_terminals[start_idx:end_idx], device=self.device, dtype=torch.float32)
+                
+                # 训练当前batch
+                batch_loss = self.train_batch(batch_obss, batch_next_obss, batch_rewards, batch_terminals,flag)
+                total_train_loss += batch_loss                           
             
-            # 验证阶段
+            # 计算平均训练损失
+            avg_train_loss = total_train_loss / num_batches
+            
+            # 验证阶段（使用固定的验证集）
             self.critics_V.eval()
             val_loss = 0.0           
             with torch.no_grad():               
                 # 计算目标值
                 target_values = self.compute_target_values(holdout_next_obss, holdout_rewards, holdout_terminals)
+                print(f"target_holdout_value:{target_values.reshape(1,-1)[:,:30]}") 
                 # 前向传播
                 values = torch.stack([critic_v(holdout_obss) for critic_v in self.critics_V], 0)
+                #if verbose and epoch % 10 == 0:  # 减少打印频率
+                print(f"holdout_value:{values.reshape(2,-1)[:,:30]}")
                 # 计算损失
                 loss = ((values - target_values) ** 2).mean()
-                val_loss += loss.item() * batch_obss.size(0)
-
-            val_loss /= holdout_size
+                val_loss = loss.item()
             
             # 日志记录
             if verbose:
                 if self.ifmodel:
-                    logger.logkv("loss/critic_v_model_train_loss", train_loss)
+                    logger.logkv("loss/critic_v_model_train_loss", avg_train_loss)
                     logger.logkv("loss/critic_v_model_val_loss", val_loss)
                     logger.set_timestep(epoch)
                     logger.dumpkvs(exclude=["policy_training_progress"])                
                 else:
-                    logger.logkv("loss/critic_v_train_loss", train_loss)
+                    logger.logkv("loss/critic_v_train_loss", avg_train_loss)
                     logger.logkv("loss/critic_v_val_loss", val_loss)
                     logger.set_timestep(epoch)
                     logger.dumpkvs(exclude=["policy_training_progress"])
             
             # # 检查改进
-            # if val_loss < pre_val_loss:
-            #     # 验证损失有所改善
-            #     improvement = (pre_val_loss - val_loss) / pre_val_loss
+            # if val_loss < best_val_loss:
             #     best_val_loss = val_loss
-            #     if improvement >= min_improvement_threshold:
-            #         # 显著改进
-            #         cnt = 0
-            #     else:
-            #         # 有改进但不够显著
-            #         cnt += 1
-            #         if verbose:
-            #             logger.log(f"Epoch {epoch}: 验证损失轻微改进 {improvement:.4f} ({cnt}/{max_epochs_since_update})")
+            #     cnt = 0
             # else:
-            #     # 验证损失恶化，不增加计数器，给模型更多机会
-            #     if verbose:
-            #         logger.log(f"Epoch {epoch}: 验证损失恶化 {val_loss:.6f} > {pre_val_loss:.6f}, 继续训练")
+            #     cnt += 1
             
-            # pre_val_loss = val_loss  
             # # 收敛停止条件
             # if cnt >= max_epochs_since_update:
             #     if verbose:
-            #         logger.log(f"训练收敛：连续 {max_epochs_since_update} 次验证无显著改进，停止训练")
+            #         logger.log(f"训练收敛：连续 {max_epochs_since_update} 次验证无改进，停止训练")
             #     break
             
             # 最大epoch限制

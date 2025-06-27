@@ -3,11 +3,12 @@ from typing import Dict
 from utils.buffer import ReplayBuffer
 from utils.logger import Logger
 from collections import defaultdict
+import torch
 
 
 class ModelDataGenerator:
     """使用训练好的环境模型生成数据的工具类"""   
-    def __init__(self, dynamics, logger: Logger):
+    def __init__(self, dynamics, logger: Logger, num_samples: int = 10):
         """
         初始化模型数据生成器       
         Args:
@@ -16,6 +17,8 @@ class ModelDataGenerator:
         """
         self.dynamics = dynamics
         self.logger = logger
+        self.num_samples = num_samples
+        
     
     def generate_model_buffer(self, real_buffer: ReplayBuffer, model_buffer: ReplayBuffer, args) -> ReplayBuffer:
         """
@@ -128,6 +131,8 @@ class ModelDataGenerator:
         real_data = real_buffer.sample_all()
         real_obs = real_data["observations"]
         real_actions = real_data["actions"]
+        real_reward = real_data["rewards"]
+        real_terminals = real_data["terminals"]
         
         total_samples = len(real_obs)
         generated_count = 0
@@ -135,16 +140,25 @@ class ModelDataGenerator:
         # 批量处理
         for i in range(0, total_samples, batch_size):
             end_idx = min(i + batch_size, total_samples)
-            batch_obs = real_obs[i:end_idx]
+            batch_obss = real_obs[i:end_idx]
             batch_actions = real_actions[i:end_idx]
             
-         
-            next_obs, rewards, terminals, _ = self.dynamics.step(batch_obs, batch_actions)
+            # # 转换为torch tensor
+            # batch_obss = torch.tensor(batch_obss, dtype=torch.float32, device=self.dynamics.model.device)
+            # batch_actions = torch.tensor(batch_actions, dtype=torch.float32, device=self.dynamics.model.device)
+            
+            # pred_next_obss = self.dynamics.predict_next_obs(batch_obss, batch_actions, self.num_samples)
+            # ######num_samples采样次数，之后取平均； num_ensembles集成模型的个数，之后取标准差作为penalty
+            # num_samples, num_ensembles, batch_size, obs_dim = pred_next_obss.shape
+            # pred_next_obss = pred_next_obss.reshape(-1, obs_dim)
+            # next_obss = pred_next_obss.mean(0).mean(0)
+
+            next_obss, rewards, terminals, _ = self.dynamics.step(batch_obss, batch_actions)
             
             # 组织数据
             rollout_transitions = {
-                "obss": batch_obs,
-                "next_obss": next_obs,
+                "obss": batch_obss,
+                "next_obss": next_obss,
                 "actions": batch_actions,
                 "rewards": rewards,
                 "terminals": terminals
@@ -152,7 +166,7 @@ class ModelDataGenerator:
             
             # 添加到buffer
             model_buffer.add_batch(**rollout_transitions)
-            generated_count += len(batch_obs)
+            generated_count += len(batch_obss)
             
             if generated_count % (batch_size * 10) == 0:
                 self.logger.log(f"已生成 {generated_count}/{total_samples} 条模拟数据")
