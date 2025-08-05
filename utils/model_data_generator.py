@@ -4,6 +4,7 @@ from utils.buffer import ReplayBuffer
 from utils.logger import Logger
 from collections import defaultdict
 import torch
+import math
 
 
 class ModelDataGenerator:
@@ -166,6 +167,57 @@ class ModelDataGenerator:
             
             # 添加到buffer
             model_buffer.add_batch(**rollout_transitions)
+            generated_count += len(batch_obss)
+            
+            if generated_count % (batch_size * 10) == 0:
+                self.logger.log(f"已生成 {generated_count}/{total_samples} 条模拟数据")
+        
+        self.logger.log(f"批量生成完成，总共生成 {model_buffer._size} 条模拟数据")
+        return model_buffer
+    
+    def generate_model_buffer_batched_optimized(self, real_buffer, model_buffer, args, batch_size=256):
+        """优化版本，减少内存复制"""
+        total_samples = real_buffer._size
+        # # 先对整个buffer进行打乱（原地操作，无额外空间开销）
+        # if real_buffer._size > 1:
+        #     # 生成随机索引
+        #     np.random.seed(42)
+        #     shuffle_indices = np.arange(real_buffer._size)
+        #     np.random.shuffle(shuffle_indices)
+            
+        #     # 使用相同的索引对所有数组进行重排，保持数据对应关系
+        #     real_buffer.observations[:real_buffer._size] = real_buffer.observations[shuffle_indices]
+        #     real_buffer.next_observations[:real_buffer._size] = real_buffer.next_observations[shuffle_indices]
+        #     real_buffer.actions[:real_buffer._size] = real_buffer.actions[shuffle_indices]
+        #     real_buffer.rewards[:real_buffer._size] = real_buffer.rewards[shuffle_indices]
+        #     real_buffer.terminals[:real_buffer._size] = real_buffer.terminals[shuffle_indices]
+        # total_samples = math.floor(0.9* real_buffer._size)  
+        generated_count = 0
+        
+        # 直接访问buffer的数组，避免copy
+        for i in range(0, total_samples, batch_size):
+            end_idx = min(i + batch_size, total_samples)
+            
+            # 直接切片，不复制
+            batch_obss = real_buffer.observations[i:end_idx]
+            batch_actions = real_buffer.actions[i:end_idx]
+            
+            # 预测
+            next_obss, rewards, terminals, _ = self.dynamics.step(batch_obss, batch_actions)
+            
+            # 分批添加，减少内存峰值
+            rollout_transitions = {
+                "obss": batch_obss,
+                "next_obss": next_obss,
+                "actions": batch_actions,
+                "rewards": rewards,
+                "terminals": terminals
+            }
+            model_buffer.add_batch(**rollout_transitions)
+            
+            # 清理GPU缓存
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
             generated_count += len(batch_obss)
             
             if generated_count % (batch_size * 10) == 0:

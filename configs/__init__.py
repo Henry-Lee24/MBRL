@@ -17,6 +17,9 @@ loaded_args = {
     "halfcheetah-medium-expert-v2": halfcheetah_medium_expert_args,
     "hopper-medium-expert-v2": hopper_medium_expert_args,
     "walker2d-medium-expert-v2": walker2d_medium_expert_args,
+    "halfcheetah-expert-v2": halfcheetah_expert_args,
+    "hopper-expert-v2": hopper_expert_args,
+    "walker2d-expert-v2": walker2d_expert_args,
 
     # d4rl adroit
     "pen-cloned-v1": pen_cloned_args,

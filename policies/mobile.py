@@ -185,7 +185,14 @@ class MOBILEPolicy(BasePolicy):
             # 获取模型环境下的状态值估计  
             v_model = self.get_state_value_model(next_obss)
             # 计算差值作为penalty
-            penalty = torch.abs(v_model - v_real)
+            penalty = torch.abs(v_model - v_real) / (torch.abs(v_real) + 1e-8)
+            #penalty = (v_model - v_real) / (torch.abs(v_real) + 1e-8)
+            # if print_penalty:
+            #     print(f"mvp_penalty_diff: {penalty.reshape(1,-1)}")
+            # penalty = penalty**2
+            # # 归一化penalty：计算平均值，然后除以平均值
+            # penalty_mean = penalty.mean()
+            # penalty = penalty / penalty_mean
             #penalty = (v_model - v_real)**2
            
             if print_penalty:
@@ -211,6 +218,32 @@ class MOBILEPolicy(BasePolicy):
                 print(f"mobile_n_q:{pred_next_qs.mean(0)}")
 
             return penalty
+    def compute_lcb_new(self, obss: torch.Tensor, actions: torch.Tensor, next_obss: torch.Tensor, print_penalty: bool=False):
+        if self.critics_V is not None and self.critics_V_model is not None:
+            # 计算值函数差异
+            v_real = self.get_state_value(next_obss)
+            v_model = self.get_state_value_model(next_obss)
+            value_penalty = torch.abs(v_model - v_real)/(torch.abs(v_real) + 1e-8)
+            if print_penalty:
+                print(f"value_penalty: {value_penalty.reshape(1,-1)}")
+            # 计算模型不确定性
+
+            pred_next_obss = self.dynamics.predict_next_obs(obss, actions, self._num_samples)
+            num_samples, num_ensembles, batch_size, obs_dim = pred_next_obss.shape
+            pred_next_obss = pred_next_obss.reshape(-1, obs_dim)
+            pred_next_actions, _ = self.actforward(pred_next_obss)
+            pred_next_qs = torch.cat([critic_old(pred_next_obss, pred_next_actions) for critic_old in self.critics_old], 1)
+            pred_next_qs = torch.min(pred_next_qs, 1)[0].reshape(num_samples, num_ensembles, batch_size, 1)
+            model_penalty = pred_next_qs.mean(0).std(0)
+            if print_penalty:
+                print(f"model_penalty: {model_penalty.reshape(1,-1)}")
+            
+            # 组合两种penalty
+            penalty = 0 * value_penalty + 1 * model_penalty
+            if print_penalty:
+                print(f"mvp_penalty: {penalty.reshape(1,-1)}")
+            
+            return penalty
 
     def learn(self, batch: Dict,print_penalty: bool=False) -> Dict[str, float]:
         real_batch, fake_batch = batch["real"], batch["fake"]
@@ -231,8 +264,9 @@ class MOBILEPolicy(BasePolicy):
             penalty = self.compute_lcb(obss, actions, next_obss, print_penalty)
             #penalty[:] = 0
             penalty[:len(real_batch["rewards"])] = 0.0
-            # if print_penalty:
-            #     print(f"mobile_real_penalty: {penalty.reshape(1,-1)}")
+            
+            if print_penalty:
+                print(f"mobile_real_penalty: {self._penalty_coef *penalty.reshape(1,-1)}")
 
             #Q 值最大化备份
             if self._max_q_backup:
@@ -252,23 +286,25 @@ class MOBILEPolicy(BasePolicy):
                 next_actions, next_log_probs = self.actforward(next_obss)
                 next_qs = torch.cat([critic_old(next_obss, next_actions) for critic_old in self.critics_old], 1)
                 next_q = torch.min(next_qs, 1)[0].reshape(-1, 1)
-                if print_penalty:
-                    print(f"next_q:{next_q.reshape(1,-1)}")
+                # if print_penalty:
+                #     print(f"next_q:{next_q.reshape(1,-1)}")
 
                 #生成动作的概率分布需要加上熵
                 if not self._deteterministic_backup:
                     next_q -= self._alpha * next_log_probs
 
-                if print_penalty:    
-                    print(f"next_q_alpha:{next_q.reshape(1,-1)}")
+                # if print_penalty:    
+                #     print(f"next_q_alpha:{next_q.reshape(1,-1)}")
             #TD target: y in paper
             ##########################################
             ##需要在这边去修改penalty的实现方式,离最终状态的步长不一样，所以要有正则项###
             ###########################################
-            target_q = (rewards - self._penalty_coef * penalty) + self._gamma * (1 - terminals) * next_q
+            target_q = (rewards - self._penalty_coef * penalty) + self._gamma * (1 - terminals) * next_q      
+            #target_q = rewards + self._gamma * (1 - terminals) * next_q 
             target_q = torch.clamp(target_q, 0, None)
 
         critic_loss = ((qs - target_q) ** 2).mean()
+        #critic_loss = ((qs - target_q) ** 2).mean()+((qs+self._penalty_coef * penalty)**2).mean()
         self.critics_optim.zero_grad()
         critic_loss.backward()
         self.critics_optim.step()
@@ -276,6 +312,10 @@ class MOBILEPolicy(BasePolicy):
         # update actor
         a, log_probs = self.actforward(obss)
         qas = torch.cat([critic(obss, a) for critic in self.critics], 1)
+        if print_penalty:
+            print(f"qas:{-torch.min(qas, 1)[0].mean()}")
+            print(f"actor_alpha:{self._alpha * log_probs.mean()}")
+
         actor_loss = -torch.min(qas, 1)[0].mean() + self._alpha * log_probs.mean()
         self.actor_optim.zero_grad()
         actor_loss.backward()

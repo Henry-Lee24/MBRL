@@ -156,7 +156,7 @@ class CriticVTrainer:
         self,
         data: Dict,
         logger: Logger,
-        max_epochs: int = 300,  # 改为可选参数
+        max_epochs: int = 60,  # 改为可选参数
         batch_size: int = 256,
         holdout_ratio: float = 0.2,
         validation_interval: int = 5,
@@ -224,7 +224,7 @@ class CriticVTrainer:
             
             for batch_idx in range(num_batches):
                 flag = False
-                if batch_idx % 1000 ==0:
+                if batch_idx % 8000 ==0:
                     flag = True
                 start_idx = batch_idx * batch_size
                 end_idx = min(start_idx + batch_size, train_size)
@@ -301,21 +301,19 @@ class CriticVTrainer:
             ################注意的是，要是存在改模型的pth文件，可能要注意是否覆盖了########################
             if save_path and not os.path.exists(os.path.join(save_path, "critic_v_model_final.pth")):
                 os.makedirs(save_path, exist_ok=True)
-                torch.save({
-                    'critics_V_model': self.critics_V.state_dict(),
-                    'critics_V_model_target': self.critics_V_target.state_dict(),
-                    'optimizer': self.critics_V_optim.state_dict(),
-                    'epoch': epoch,
-                }, os.path.join(save_path, "critic_v_model_final.pth"))
+                torch.save(self.critics_V.state_dict(),os.path.join(save_path, "critic_v_model_final.pth"))
+                    # 'critics_V_model_target': self.critics_V_target.state_dict(),
+                    # 'optimizer': self.critics_V_optim.state_dict(),
+                    # 'epoch': epoch,
+                
         else:
             if save_path and not os.path.exists(os.path.join(save_path, "critic_v_final.pth")):
                 os.makedirs(save_path, exist_ok=True)
-                torch.save({
-                    'critics_V': self.critics_V.state_dict(),
-                    'critics_V_target': self.critics_V_target.state_dict(),
-                    'optimizer': self.critics_V_optim.state_dict(),
-                    'epoch': epoch,
-                }, os.path.join(save_path, "critic_v_final.pth"))
+                torch.save(self.critics_V.state_dict(),os.path.join(save_path, "critic_v_final.pth"))
+                    # 'critics_V_target': self.critics_V_target.state_dict(),
+                    # 'optimizer': self.critics_V_optim.state_dict(),
+                    # 'epoch': epoch,
+                
     
     def load(self, load_path: str, map_location: Optional[str] = None) -> None:
         """

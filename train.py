@@ -29,8 +29,8 @@ from utils.model_data_generator import ModelDataGenerator
 def get_args():
     parser = argparse.ArgumentParser()
     parser.add_argument("--algo-name", type=str, default="mobile")
-    parser.add_argument("--task", type=str, default="walker2d-medium-expert-v2")
-    parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--task", type=str, default="hopper-medium-expert-v2")
+    parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", type=str, default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--train-critic-v", type=bool, default=True, help="是否训练Critic_V网络")
     parser.add_argument("--load-critic-v-path", type=str, default="", help="预训练的Critic_V模型路径")
@@ -255,7 +255,7 @@ def train(args=get_args()):
 ####################不然模型的文件名一样，会覆盖######################
     # 使用环境模型生成数据(每一条数据是随机选择一个模型生成的，在实现rollout数据时，也是这样，或许需要改)
     model_data_generator = ModelDataGenerator(dynamics, logger, args.num_samples)
-    model_buffer = model_data_generator.generate_model_buffer_batched(real_buffer,model_buffer,args)  
+    model_buffer = model_data_generator.generate_model_buffer_batched_optimized(real_buffer,model_buffer,args)  
     logger.log(f"Model buffer size: {model_buffer._size}")
 
 
@@ -309,7 +309,8 @@ def train(args=get_args()):
         tau=args.tau,
         gamma=args.gamma,
         alpha=alpha,
-        penalty_coef=7,
+        penalty_coef=args.penalty_coef,
+        #penalty_coef=0.115,
         num_samples=args.num_samples,
         deterministic_backup=args.deterministic_backup,
         max_q_backup=args.max_q_backup

@@ -10,6 +10,10 @@ from .walker2d_medium_replay import walker2d_medium_replay_args
 from .halfcheetah_medium_expert import halfcheetah_medium_expert_args
 from .hopper_medium_expert import hopper_medium_expert_args
 from .walker2d_medium_expert import walker2d_medium_expert_args
+# 添加这三行
+from .halfcheetah_expert import halfcheetah_expert_args
+from .hopper_expert import hopper_expert_args
+from .walker2d_expert import walker2d_expert_args
 
 
 __all__ = [
@@ -24,5 +28,9 @@ __all__ = [
     "walker2d_medium_replay_args",
     "halfcheetah_medium_expert_args",
     "hopper_medium_expert_args",
-    "walker2d_medium_expert_args"
+    "walker2d_medium_expert_args",
+    # 同时在__all__中添加
+    "halfcheetah_expert_args",
+    "hopper_expert_args",
+    "walker2d_expert_args"
 ]

@@ -20,17 +20,3 @@ Just run `train.py` with specifying the task name. Other hyperparameters are aut
 ```bash
 python train.py --task [TASKNAME]
 ```
-
-## Citation
-
-If you find this repository useful for your research, please cite:
-
-```bash
-@inproceedings{
-    mobile,
-    title={Model-Bellman Inconsistency Penalized Offline Policy Optimization},
-    author={Yihao Sun and Jiaji Zhang and Chengxing Jia and Haoxin Lin and Junyin Ye and Yang Yu},
-    booktitle={International Conference on Machine Learning},
-    year={2023}
-}
-```
