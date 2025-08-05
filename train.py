@@ -251,9 +251,7 @@ def train(args=get_args()):
         )
 
 
-###########后面在critic_v_trainer里面或许可以加上一个标签（bool变量），来区分是离线数据还是模型生成数据拟合出来的V网络#########
-####################不然模型的文件名一样，会覆盖######################
-    # 使用环境模型生成数据(每一条数据是随机选择一个模型生成的，在实现rollout数据时，也是这样，或许需要改)
+    # 使用环境模型生成数据(每一条数据是随机选择一个模型生成的，在实现rollout数据时，也是这样)
     model_data_generator = ModelDataGenerator(dynamics, logger, args.num_samples)
     model_buffer = model_data_generator.generate_model_buffer_batched_optimized(real_buffer,model_buffer,args)  
     logger.log(f"Model buffer size: {model_buffer._size}")

@@ -298,7 +298,6 @@ class CriticVTrainer:
         
         # 确保保存最终模型
         if self.ifmodel:
-            ################注意的是，要是存在改模型的pth文件，可能要注意是否覆盖了########################
             if save_path and not os.path.exists(os.path.join(save_path, "critic_v_model_final.pth")):
                 os.makedirs(save_path, exist_ok=True)
                 torch.save(self.critics_V.state_dict(),os.path.join(save_path, "critic_v_model_final.pth"))
